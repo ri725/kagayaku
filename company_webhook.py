@@ -8,11 +8,13 @@ LINE Webhook（薬剤師メニュー応答 + フォーム回答後通知）。
 - 「お問い合わせ」→ クイックリプライ（担当者連絡先 / その他）
 - 「その他」→ 担当者連絡待ちメッセージ
 - POST /form-complete → フォーム回答後に「ご利用いただけます」をpush
+- 友だち追加時 → 案内文 + リッチメニュー切替画像 + アンケートボタン
 
 必要な環境変数:
 - LINE_CHANNEL_ACCESS_TOKEN
 - LINE_CHANNEL_SECRET
 - FORM_NOTIFY_SECRET（任意。 /form-complete 保護用）
+- PUBLIC_BASE_URL（任意。画像の公開URL。未設定時は本番Railway）
 - PORT (任意, default: 8080)
 """
 
@@ -31,8 +33,17 @@ from urllib.error import HTTPError
 
 REPLY_ENDPOINT = "https://api.line.me/v2/bot/message/reply"
 PUSH_ENDPOINT = "https://api.line.me/v2/bot/message/push"
+PROFILE_ENDPOINT = "https://api.line.me/v2/bot/profile"
+BOT_INFO_ENDPOINT = "https://api.line.me/v2/bot/info"
 OFFICIAL_URL = "https://kagayakuyakuzaisi.co.jp"
 FORM_LIFF_URL = os.getenv("FORM_LIFF_URL", "https://liff.line.me/2011709918-rTuRcxwC")
+PUBLIC_BASE_URL = os.getenv(
+    "PUBLIC_BASE_URL", "https://web-production-fef3c.up.railway.app"
+).rstrip("/")
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+GUIDE_IMAGE_FILENAME = "薬剤師タブの切り替え方.jpg"
+GUIDE_IMAGE_ROUTE = "/images/pharmacist-tab-guide.jpg"
+_BOT_NAME = ""
 
 FORM_COMPLETE_MESSAGE = (
     "ご回答ありがとうございます。\n"
@@ -140,15 +151,113 @@ def build_form_guide_message() -> dict:
     }
 
 
-def build_follow_welcome_message() -> dict:
+def guide_image_path() -> str:
+    return os.path.join(BASE_DIR, GUIDE_IMAGE_FILENAME)
+
+
+def guide_image_url() -> str:
+    return f"{PUBLIC_BASE_URL}{GUIDE_IMAGE_ROUTE}"
+
+
+def clean_display_name(value: str) -> str:
+    return " ".join(str(value or "").replace("\u3000", " ").split())[:40]
+
+
+def api_get_json(url: str, access_token: str) -> dict:
+    req = request.Request(url, method="GET")
+    req.add_header("Authorization", f"Bearer {access_token}")
+    with request.urlopen(req, timeout=10) as response:
+        raw = response.read().decode("utf-8")
+        return json.loads(raw) if raw else {}
+
+
+def fetch_nickname(access_token: str, user_id: str) -> str:
+    if not is_valid_user_id(user_id):
+        return ""
+    try:
+        data = api_get_json(f"{PROFILE_ENDPOINT}/{user_id}", access_token)
+    except Exception:
+        return ""
+    return clean_display_name(data.get("displayName", ""))
+
+
+def fetch_account_name(access_token: str) -> str:
+    global _BOT_NAME
+    if _BOT_NAME:
+        return _BOT_NAME
+    try:
+        data = api_get_json(BOT_INFO_ENDPOINT, access_token)
+        name = clean_display_name(data.get("displayName", ""))
+    except Exception:
+        name = ""
+    _BOT_NAME = name or "カガヤク薬剤師"
+    return _BOT_NAME
+
+
+def build_follow_welcome_text(nickname: str, account_name: str) -> str:
+    who = f"{nickname}さん" if nickname else "お客さま"
+    account = account_name or "カガヤク薬剤師"
+    return (
+        f"{who}\n"
+        f"はじめまして！{account}です。\n"
+        "友だち追加ありがとうございます😊\n"
+        "\n"
+        "このアカウントでは、最新の求人情報などを定期的に配信していきます✨\n"
+        "\n"
+        "【ご登録後のお願い】\n"
+        "\n"
+        "① お名前の送信\n"
+        "こちらのトーク画面にお名前（フルネーム）をお送りください。\n"
+        "\n"
+        "② リッチメニューの切り替え\n"
+        "薬剤師の方は、画面下のリッチメニュー左上にある「薬剤師」をタップしてください。\n"
+        "詳しくは下の画像をご確認ください👇\n"
+        "\n"
+        "③ アンケートへのご回答\n"
+        "ご希望に合った求人情報をご案内するため、アンケートへのご回答をお願いいたします📝\n"
+        "\n"
+        "今後ともカガヤク薬剤師をよろしくお願いいたします！"
+    )
+
+
+def build_guide_image_message() -> dict | None:
+    if not os.path.isfile(guide_image_path()):
+        return None
+    url = guide_image_url()
     return {
-        "type": "text",
-        "text": (
-            "友だち追加ありがとうございます。\n\n"
-            "薬剤師向けサービスをご希望の方は、初回登録フォームのご回答をお願いします。\n"
-            f"{FORM_LIFF_URL}"
-        ),
+        "type": "image",
+        "originalContentUrl": url,
+        "previewImageUrl": url,
     }
+
+
+def build_survey_button_message() -> dict:
+    return {
+        "type": "template",
+        "altText": "アンケートにご回答ください",
+        "template": {
+            "type": "buttons",
+            "text": "アンケートはこちらのボタンからご回答ください。",
+            "actions": [
+                {
+                    "type": "uri",
+                    "label": "アンケートに回答する",
+                    "uri": FORM_LIFF_URL,
+                }
+            ],
+        },
+    }
+
+
+def build_follow_welcome_messages(nickname: str, account_name: str) -> list[dict]:
+    messages: list[dict] = [
+        {"type": "text", "text": build_follow_welcome_text(nickname, account_name)}
+    ]
+    image = build_guide_image_message()
+    if image:
+        messages.append(image)
+    messages.append(build_survey_button_message())
+    return messages
 
 
 def build_dummy_jobs_message() -> dict:
@@ -350,11 +459,30 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self) -> None:  # noqa: N802
-        if self.path == "/health":
+        route = self.path.split("?", 1)[0]
+        if route == "/health":
             self._send_json(HTTPStatus.OK, {"ok": True})
+            return
+        if route == GUIDE_IMAGE_ROUTE:
+            self._send_guide_image()
             return
         self.send_response(HTTPStatus.NOT_FOUND)
         self.end_headers()
+
+    def _send_guide_image(self) -> None:
+        path = guide_image_path()
+        if not os.path.isfile(path):
+            self.send_response(HTTPStatus.NOT_FOUND)
+            self.end_headers()
+            return
+        with open(path, "rb") as image_file:
+            data = image_file.read()
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", "image/jpeg")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "public, max-age=86400")
+        self.end_headers()
+        self.wfile.write(data)
 
     def do_POST(self) -> None:  # noqa: N802
         if self.path == "/form-complete":
@@ -439,8 +567,15 @@ class Handler(BaseHTTPRequestHandler):
                 reply_token = event.get("replyToken")
                 if not reply_token:
                     continue
+                user_id = str(event.get("source", {}).get("userId") or "")
+                nickname = fetch_nickname(access_token, user_id)
+                account_name = fetch_account_name(access_token)
                 try:
-                    reply_message(access_token, reply_token, [build_follow_welcome_message()])
+                    reply_message(
+                        access_token,
+                        reply_token,
+                        build_follow_welcome_messages(nickname, account_name),
+                    )
                 except Exception:
                     pass
                 continue
