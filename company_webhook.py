@@ -8,7 +8,7 @@ LINE Webhook（薬剤師メニュー応答 + フォーム回答後通知）。
 - 「お問い合わせ」→ クイックリプライ（担当者連絡先 / その他）
 - 「その他」→ 担当者連絡待ちメッセージ
 - POST /form-complete → フォーム回答後に「ご利用いただけます」をpush
-- 友だち追加時 → 案内文 + リッチメニュー切替画像 + 初回登録フォームボタン
+- 友だち追加時 → 案内文 + リッチメニュー切替画像 + 初回登録フォームURL
 
 必要な環境変数:
 - LINE_CHANNEL_ACCESS_TOKEN
@@ -231,24 +231,6 @@ def build_guide_image_message() -> dict | None:
     }
 
 
-def build_survey_button_message() -> dict:
-    return {
-        "type": "template",
-        "altText": "初回登録フォームにご回答ください",
-        "template": {
-            "type": "buttons",
-            "text": "初回登録フォームはこちらのボタンからご回答ください。",
-            "actions": [
-                {
-                    "type": "uri",
-                    "label": "フォームに回答する",
-                    "uri": FORM_LIFF_URL,
-                }
-            ],
-        },
-    }
-
-
 def build_follow_welcome_messages(nickname: str, account_name: str) -> list[dict]:
     messages: list[dict] = [
         {"type": "text", "text": build_follow_welcome_text(nickname, account_name)}
@@ -256,7 +238,7 @@ def build_follow_welcome_messages(nickname: str, account_name: str) -> list[dict
     image = build_guide_image_message()
     if image:
         messages.append(image)
-    messages.append(build_survey_button_message())
+    messages.append(build_form_guide_message())
     return messages
 
 
